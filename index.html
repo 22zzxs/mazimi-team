@@ -22,7 +22,7 @@ h1{font-size:clamp(28px,4vw,42px)}.eyebrow{color:var(--muted)}.stat,.panel{borde
 </style>
 <header><div class="bar"><span class="mark" aria-hidden="true">m</span><div class="brand">mazimi<small>WORKSPACE</small></div><span class="mode" id="mode">연결 확인 중</span><button class="btn" id="logout" hidden>로그아웃</button></div></header>
 <main>
-<section id="gate" class="panel login"><p class="eyebrow">MAZIMI WORKSPACE</p><h2>팀 워크스페이스 로그인</h2><p class="sub" id="gateText">초대받은 이메일로 로그인 링크를 받으세요.</p><form id="login" hidden><label>팀 이메일<input id="email" type="email" autocomplete="email" required></label><button class="btn primary">로그인 링크 받기</button></form></section>
+<section id="gate" class="panel login"><p class="eyebrow">MAZIMI WORKSPACE</p><h2>팀 워크스페이스 로그인</h2><p class="sub" id="gateText">팀에 등록된 GitHub 계정으로 로그인하세요.</p><form id="login" hidden><button class="btn primary">GitHub로 로그인</button></form></section>
 <div id="board" hidden>
 <div class="intro"><div><p class="eyebrow">MAZIMI PROJECT TEAM</p><h1>프로젝트 캘린더</h1><p class="sub">출시 준비와 팀 업무를 한곳에서 관리하세요.</p></div><button class="btn primary" id="new">＋ 업무 추가</button></div>
 <div class="stats" id="stats" aria-label="선택 월 진행률"></div>
@@ -238,7 +238,7 @@ function session(nextUser){
   userId=next;tasks=[];if($('editor').open)$('editor').close();showBoard(false);
   $('logout').hidden=!next;$('login').hidden=Boolean(next);
   $('mode').textContent=next?'팀 권한 확인 중':'팀 로그인 필요';
-  $('gateText').textContent=next?'팀 권한을 확인하고 있습니다.':'초대받은 이메일로 로그인 링크를 받으세요.';
+  $('gateText').textContent=next?'팀 권한을 확인하고 있습니다.':'팀에 등록된 GitHub 계정으로 로그인하세요.';
   if(!next)return;
   refresh();poll=setInterval(refresh,8000);
 }
@@ -250,14 +250,20 @@ async function init(){
   }
   if(!CONFIG?.url||!CONFIG?.key){$('mode').textContent='배포 설정 필요';$('gateText').textContent='Supabase 프로젝트 연결 후 팀 로그인을 사용할 수 있습니다.';return}
   try{
+    const callback=new URL(location.href);
+    const authFailed=callback.searchParams.has('error')||new URLSearchParams(callback.hash.slice(1)).has('error');
     const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.95.3/+esm');
     api=createClient(CONFIG.url,CONFIG.key);
     api.auth.onAuthStateChange((_event,state)=>setTimeout(()=>session(state?.user),0));
     const {data}=await api.auth.getSession();
     userId=null;session(data.session?.user);
+    if(authFailed&&!data.session){
+      $('gateText').textContent='로그인을 완료하지 못했습니다. 팀에 등록된 이메일이 GitHub 계정의 기본 이메일인지 확인하세요.';
+      history.replaceState(null,'',location.pathname);
+    }
     $('login').onsubmit=async event=>{
       event.preventDefault();const submit=event.currentTarget.querySelector('button');submit.disabled=true;
-      try{const {error}=await api.auth.signInWithOtp({email:$('email').value.trim(),options:{shouldCreateUser:false,emailRedirectTo:location.origin+location.pathname}});$('gateText').textContent=error?'로그인 링크를 보낼 수 없습니다. 초대 여부와 이메일을 확인하세요.':'이메일의 로그인 링크를 열어 주세요.'}
+      try{const {error}=await api.auth.signInWithOAuth({provider:'github',options:{redirectTo:location.origin+location.pathname}});if(error)$('gateText').textContent='GitHub 로그인에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.'}
       finally{submit.disabled=false}
     };
     $('logout').onclick=async()=>{const {error}=await api.auth.signOut({scope:'local'});if(error)message('로그아웃에 실패했습니다. 다시 시도해 주세요.');else session()};
