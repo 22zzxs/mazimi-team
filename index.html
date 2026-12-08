@@ -20,7 +20,7 @@ h1{font-size:clamp(28px,4vw,42px)}.eyebrow{color:var(--muted)}.stat,.panel{borde
 .task-group{min-width:0}.task-group+.task-group{margin-top:10px}.owner-title{font-size:12px;background:var(--tint);padding:6px 8px;border-radius:5px;color:#30302b}.owner-title span{color:var(--muted);font-weight:500;margin-left:5px}.owner-title+.task{border-top:0}.list .inside{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:14px}.list .task-group{margin-top:0}
 @media(max-width:600px){.day{padding:2px 2px 4px;min-height:53px}.day-group{padding:0;margin-top:2px}.day-group .day-owner{display:none}.day-group .mobile{display:block;width:100%;padding:2px 0;margin:0;min-height:22px;font-size:9px;font-weight:750;color:#30302b;white-space:nowrap}.side section:nth-child(2){order:-1}}
 </style>
-<header><div class="bar"><span class="mark" aria-hidden="true">m</span><div class="brand">mazimi<small>WORKSPACE</small></div><span class="mode" id="mode">연결 확인 중</span><button class="btn" id="logout" hidden>로그아웃</button></div></header>
+<header><div class="bar"><span class="mark" aria-hidden="true">m</span><div class="brand">mazimi<small>WORKSPACE</small></div><span class="mode" id="mode">연결 확인 중</span><button class="btn" id="editLogin" hidden>수정하려면 로그인</button><button class="btn" id="logout" hidden>로그아웃</button></div></header>
 <main>
 <section id="gate" class="panel login"><p class="eyebrow">MAZIMI WORKSPACE</p><h2>팀 워크스페이스 로그인</h2><p class="sub" id="gateText">팀에 등록된 GitHub 계정으로 로그인하세요.</p><form id="login" hidden><button class="btn primary">GitHub로 로그인</button></form></section>
 <div id="board" hidden>
@@ -60,6 +60,12 @@ const onDay = (task,date) => task.start_date <= date && task.due_date >= date;
 const node = (tag,cls,value) => Object.assign(document.createElement(tag),{className:cls,textContent:value ?? ''});
 let tasks=[], selected=now().startsWith('2026-12')?now():'2026-12-07', month='2026-12', person='', editing, api, poll, userId, loading=0, saving=false, lastRender='';
 const local = INITIAL !== null;
+let editorAccess=local, shareToken='';
+function controls(canEdit){
+  editorAccess=canEdit;
+  $('new').hidden=$('dateAdd').hidden=!canEdit;
+  $('editLogin').hidden=canEdit||$('board').hidden||Boolean(userId);
+}
 function message(value='', target=$('notice')){target.textContent=value;target.hidden=!value}
 function button(label,cls,callback){const el=node('button',cls,label);el.type='button';el.onclick=callback;return el}
 function appendList(el, items, empty, withDates=false){
@@ -75,6 +81,7 @@ function appendList(el, items, empty, withDates=false){
     for(const t of assigned){
       const row=node('div','task');
       const check=node('input','');check.type='checkbox';check.checked=t.status==='done';check.setAttribute('aria-label',t.title+' 완료');
+      check.disabled=!editorAccess;
       check.onchange=async()=>{check.disabled=true;try{await write({...t,status:check.checked?'done':'todo'},t)}catch(error){check.checked=t.status==='done';message(error.message)}finally{check.disabled=false}};
       const body=node('div','');
       body.append(button(t.title,t.status==='done'?'done':'',()=>openEditor(t)),
@@ -146,9 +153,10 @@ for(const [name,options] of Object.entries({status:STATUS,priority:PRIORITY})){
   for(const [value,label] of Object.entries(options))form.elements[name].add(new Option(label,value));
 }
 function openEditor(t){
-  editing=t;$('editorTitle').textContent=t?'업무 수정':'업무 추가';$('remove').hidden=!t;message('',$('editorError'));
+  if(!editorAccess&&!t)return;
+  editing=t;$('editorTitle').textContent=t?(editorAccess?'업무 수정':'업무 상세'):'업무 추가';$('remove').hidden=!t||!editorAccess;$('save').hidden=!editorAccess;message('',$('editorError'));
   const values=t||{title:'',notes:'',start_date:selected,due_date:selected,assignee:person||people[0],priority:'normal',status:'todo'};
-  for(const field of form.elements)if(field.name)field.value=values[field.name];
+  for(const field of form.elements)if(field.name){field.value=values[field.name];field.disabled=!editorAccess}
   form.elements.due_date.setCustomValidity('');
   $('receipt').textContent=t?.completed_at?'완료 '+stamp.format(new Date(t.completed_at))+' (한국 시간)':'';
   $('noteLinks').replaceChildren();
@@ -171,7 +179,7 @@ async function write(values,old){
     const row={...values,id:old?.id||id(),version:(old?.version||0)+1,completed_at:values.status==='done'?(old?.completed_at||new Date().toISOString()):null};
     localSave([...tasks.filter(t=>t.id!==row.id),row]);return;
   }
-  if(!userId)throw Error('팀 계정으로 다시 로그인해 주세요.');
+  if(!editorAccess||!userId)throw Error('팀 계정으로 다시 로그인해 주세요.');
   const {title,assignee,start_date,due_date,priority,status,notes}=values;
   const payload={title,assignee,start_date,due_date,priority,status,notes};
   const query=old?api.from('tasks').update(payload).eq('id',old.id).eq('version',old.version):api.from('tasks').insert(payload);
@@ -187,7 +195,7 @@ async function editorAction(action){
 }
 function dateValidity(){form.elements.due_date.setCustomValidity(form.elements.due_date.value<form.elements.start_date.value?'마감일은 시작일 이후여야 합니다.':'')}
 form.oninput=dateValidity;
-form.onsubmit=event=>{event.preventDefault();dateValidity();if(!form.reportValidity())return;const values=Object.fromEntries(new FormData(form));values.title=values.title.trim();if(!values.title){message('업무 제목을 입력하세요.',$('editorError'));return}const old=editing;editorAction(()=>write(values,old))};
+form.onsubmit=event=>{event.preventDefault();if(!editorAccess)return;dateValidity();if(!form.reportValidity())return;const values=Object.fromEntries(new FormData(form));values.title=values.title.trim();if(!values.title){message('업무 제목을 입력하세요.',$('editorError'));return}const old=editing;editorAction(()=>write(values,old))};
 $('remove').onclick=()=>{if(!editing||!confirm('이 업무를 삭제할까요?'))return;const old=editing;editorAction(async()=>{
   if(local){if(tasks.find(t=>t.id===old.id)?.version!==old.version)throw Error('업무가 변경되었습니다. 다시 열어 주세요.');localSave(tasks.filter(t=>t.id!==old.id));return}
   const {data,error}=await api.from('tasks').delete().eq('id',old.id).eq('version',old.version).select('id').maybeSingle();
@@ -205,9 +213,25 @@ function availability(rows){
   $('availability').replaceChildren(...rows.map(({name,detail})=>{const p=node('p','');p.append(node('b','',name+' · '),document.createTextNode(detail));return p}));
 }
 function showBoard(show){$('board').hidden=!show;$('gate').hidden=show}
+async function refreshShare(request){
+  if(!shareToken)return;
+  const {data,error}=await api.rpc('read_mazimi_share',{p_token:shareToken});
+  if(request!==loading)return;
+  if(!data&&!error){
+    if($('editor').open)$('editor').close();
+    tasks=[];showBoard(false);controls(false);
+    $('mode').textContent='팀 링크 확인 필요';
+    $('gateText').textContent='팀에서 공유한 전체 링크를 열거나 GitHub로 로그인하세요.';
+    return;
+  }
+  if(error){$('mode').textContent='연결 재시도 중';return}
+  availability(data.availability);tasks=data.tasks;$('mode').textContent='팀 링크 · 읽기 전용';
+  const needsRender=$('board').hidden||editorAccess||lastRender!==JSON.stringify([now(),tasks]);
+  showBoard(true);controls(false);if(needsRender)render();
+}
 async function refresh(){
-  if(!userId)return;
   const request=++loading;
+  if(!userId)return refreshShare(request);
   const [{data:member,error:memberError},{data,error}]=await Promise.all([
     api.from('team_members').select('user_id').eq('user_id',userId).maybeSingle(),
     api.from('tasks').select().order('id').range(0,499)
@@ -230,16 +254,16 @@ async function refresh(){
   }
   tasks=all;$('mode').textContent='팀 동기화 · 연결됨';
   const needsRender=$('board').hidden||lastRender!==JSON.stringify([now(),tasks]);
-  showBoard(true);if(needsRender)render();
+  showBoard(true);controls(true);if(needsRender)render();
 }
 function session(nextUser){
   const next=nextUser?.id;if(next===userId)return;
   loading++;clearInterval(poll);
-  userId=next;tasks=[];if($('editor').open)$('editor').close();showBoard(false);
+  userId=next;tasks=[];if($('editor').open)$('editor').close();showBoard(false);controls(false);
   $('logout').hidden=!next;$('login').hidden=Boolean(next);
   $('mode').textContent=next?'팀 권한 확인 중':'팀 로그인 필요';
   $('gateText').textContent=next?'팀 권한을 확인하고 있습니다.':'팀에 등록된 GitHub 계정으로 로그인하세요.';
-  if(!next)return;
+  if(!next&&!shareToken)return;
   refresh();poll=setInterval(refresh,8000);
 }
 async function init(){
@@ -251,6 +275,8 @@ async function init(){
   if(!CONFIG?.url||!CONFIG?.key){$('mode').textContent='배포 설정 필요';$('gateText').textContent='Supabase 프로젝트 연결 후 팀 로그인을 사용할 수 있습니다.';return}
   try{
     const callback=new URL(location.href);
+    const shareParam=new URLSearchParams(callback.hash.slice(1)).get('share');
+    try{shareToken=shareParam||sessionStorage.getItem('mazimi.share')||'';if(shareParam)sessionStorage.setItem('mazimi.share',shareParam)}catch{shareToken=shareParam||''}
     const authFailed=callback.searchParams.has('error')||new URLSearchParams(callback.hash.slice(1)).has('error');
     const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.95.3/+esm');
     api=createClient(CONFIG.url,CONFIG.key);
@@ -265,6 +291,10 @@ async function init(){
       event.preventDefault();const submit=event.currentTarget.querySelector('button');submit.disabled=true;
       try{const {error}=await api.auth.signInWithOAuth({provider:'github',options:{redirectTo:location.origin+location.pathname}});if(error)$('gateText').textContent='GitHub 로그인에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.'}
       finally{submit.disabled=false}
+    };
+    $('editLogin').onclick=async()=>{
+      const {error}=await api.auth.signInWithOAuth({provider:'github',options:{redirectTo:location.origin+location.pathname}});
+      if(error)message('GitHub 로그인에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.');
     };
     $('logout').onclick=async()=>{const {error}=await api.auth.signOut({scope:'local'});if(error)message('로그아웃에 실패했습니다. 다시 시도해 주세요.');else session()};
     window.addEventListener('focus',refresh);
